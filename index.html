@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>出口数据看板</title>
+  <script src="https://cdn.staticfile.net/echarts/5.5.0/echarts.min.js"></script>
+  <script src="https://cdn.staticfile.net/PapaParse/5.4.1/papaparse.min.js"></script>
+  <style>
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background-color: #f4f7f6; }
+    .card { background: white; border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+    h1 { text-align: center; color: #333; }
+    h2 { color: #555; border-bottom: 2px solid #eee; padding-bottom: 10px; font-size: 1.2em; }
+    h3 { color: #666; margin-top: 30px; font-size: 1.1em; }
+    .controls { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+    .control-group { display: flex; flex-direction: column; gap: 8px; }
+    select, input[type="text"], button { padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+    button { cursor: pointer; background-color: #5470c6; color: white; border: none; transition: background 0.3s; }
+    button:hover { background-color: #405cb4; }
+    .chart-container { width: 100%; height: 500px; }
+    #statusMessage { margin-top: 15px; color: #d9534f; font-weight: bold; }
+    
+    /* 复选框样式 */
+    .checkbox-group { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: #fafafa; padding: 10px; border-radius: 4px; border: 1px solid #eee; }
+    .checkbox-group label { display: flex; align-items: center; gap: 4px; cursor: pointer; font-weight: normal; user-select: none; }
+    .checkbox-group input[type="checkbox"] { margin: 0; width: 16px; height: 16px; cursor: pointer; }
+
+    /* 表格及导出按钮样式 */
+    .table-container { overflow-x: auto; margin-top: 15px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; background: #fff; }
+    th, td { border: 1px solid #e0e0e0; padding: 10px; text-align: right; white-space: nowrap; }
+    th { background-color: #f8f9fa; text-align: center; font-weight: bold; color: #333; }
+    td:nth-child(1), td:nth-child(2) { text-align: center; }
+    tr:hover { background-color: #f1f5f9; }
+    .positive { color: #d9534f; font-weight: bold; }
+    .negative { color: #5cb85c; font-weight: bold; }
+    .text-center { text-align: center; }
+    
+    .header-row { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }
+    .header-row h3 { margin-top: 0; }
+    .export-btn { padding: 6px 15px; background-color: #5470c6; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; transition: background 0.3s; }
+    .export-btn:hover { background-color: #405cb4; }
+  </style>
+</head>
+<body>
+
+  <h1>出口数据分析看板</h1>
+
+  <div class="card">
+    <div class="controls">
+      <!-- 为了 Gitee 部署，这里改为配置数据源文件列表 -->
+      <div class="control-group" style="width: 100%;">
+        <label><strong>1. 数据源配置 (填写同目录下的 CSV 文件名，多个文件用逗号隔开): </strong></label>
+        <div style="display: flex; gap: 10px;">
+          <!-- 默认填入您现在的两个文件名，您可以随时在这里修改 -->
+          <input type="text" id="csvFilesInput" value="2025年10-12月出口数据导出.csv, 2026年1-2月出口数据导出.csv" style="flex: 1;" placeholder="例如：data1.csv, data2.csv">
+          <button onclick="loadDataFromUrls()">加载数据</button>
+        </div>
+      </div>
+      <div class="control-group" id="regionFilter" style="display: none;">
+        <label for="regionSelect"><strong>2. 选择大洲区域: </strong></label>
+        <select id="regionSelect">
+          <option value="ALL">全球总计 (所有区域)</option>
+        </select>
+      </div>
+      <div class="control-group" id="countryFilter" style="display: none;">
+        <label for="countrySelect"><strong>3. 选择贸易国家: </strong></label>
+        <select id="countrySelect">
+          <option value="ALL">全部国家</option>
+        </select>
+      </div>
+      <div class="control-group" id="monthFilter" style="display: none; width: 100%;">
+        <label><strong>4. 选择表格展示的月份 (支持多选，多选时表格展示累计数据): </strong></label>
+        <div id="monthCheckboxes" class="checkbox-group"></div>
+      </div>
+    </div>
+    <div id="statusMessage"></div>
+  </div>
+
+  <div id="dashboard" style="display:none;">
+    <div class="card">
+      <h2>维度一：按月份看累计出口额（所有编码出口额总和）及环比增长率</h2>
+      <div id="chartAll" class="chart-container"></div>
+      
+      <div class="header-row">
+        <h3>所选月份累计明细表 (按出口总额排序)</h3>
+        <button class="export-btn" onclick="exportTableToCSV('tableAllContainer', '维度一_出口总额明细.csv')">导出表格数据</button>
+      </div>
+      <div id="tableAllContainer" class="table-container"></div>
+    </div>
+
+    <div class="card">
+      <h2>维度二：按编码分开看出口额及各自的环比增长率</h2>
+      <div id="chartSeparate" class="chart-container"></div>
+      
+      <div class="header-row">
+        <h3>所选月份累计明细表 (按出口总额排序)</h3>
+        <button class="export-btn" onclick="exportTableToCSV('tableSeparateContainer', '维度二_按编码明细.csv')">导出表格数据</button>
+      </div>
+      <div id="tableSeparateContainer" class="table-container"></div>
+    </div>
+  </div>
+
+  <script>
+    const regionMap = {
+      "亚洲": ["日本", "韩国", "印度", "印度尼西亚", "印尼", "越南", "泰国", "马来西亚", "菲律宾", "新加坡", "巴基斯坦", "孟加拉国", "沙特", "阿联酋", "土耳其", "伊朗", "以色列", "香港", "台湾", "澳门", "缅甸", "伊拉克", "哈萨克斯坦", "巴林", "斯里兰卡", "阿曼", "卡塔尔", "科威特", "约旦", "黎巴嫩", "叙利亚", "乌兹别克斯坦", "柬埔寨", "老挝", "文莱", "尼泊尔", "也门", "朝鲜", "蒙古", "马尔代夫", "阿富汗", "塞浦路斯", "格鲁吉亚", "亚美尼亚", "阿塞拜疆", "土库曼斯坦", "塔吉克斯坦", "吉尔吉斯斯坦"],
+      "欧洲": ["英国", "德国", "法国", "意大利", "荷兰", "俄罗斯", "西班牙", "瑞士", "比利时", "瑞典", "波兰", "奥地利", "丹麦", "挪威", "芬兰", "葡萄牙", "希腊", "爱尔兰", "捷克", "匈牙利", "罗马尼亚", "乌克兰", "白俄罗斯", "保加利亚", "斯洛伐克", "克罗地亚", "塞尔维亚", "斯洛文尼亚", "立陶宛", "拉脱维亚", "爱沙尼亚", "冰岛", "波黑", "阿尔巴尼亚", "北马其顿", "黑山", "摩尔多瓦", "马耳他", "卢森堡"],
+      "北美洲": ["美国", "加拿大", "墨西哥", "古巴", "哥斯达黎加", "巴拿马", "牙买加", "多米尼加", "洪都拉斯", "萨尔瓦多", "尼加拉瓜", "危地马拉", "海地", "巴哈马", "特立尼达", "巴巴多斯"],
+      "南美洲": ["巴西", "阿根廷", "智利", "哥伦比亚", "秘鲁", "委内瑞拉", "乌拉圭", "厄瓜多尔", "玻利维亚", "巴拉圭", "圭亚那", "苏里南"],
+      "非洲": ["南非", "埃及", "尼日利亚", "阿尔及利亚", "摩洛哥", "肯尼亚", "埃塞俄比亚", "加纳", "坦桑尼亚", "安哥拉", "苏丹", "突尼斯", "喀麦隆", "科特迪瓦", "乌干达", "塞内加尔", "赞比亚", "津巴布韦", "莫桑比克", "马达加斯加", "马里", "布基纳法索", "几内亚", "乍得", "卢旺达", "贝宁", "布隆迪", "多哥", "尼日尔", "马拉维", "毛里求斯", "纳米比亚", "刚果", "利比里亚", "博茨瓦纳", "加蓬"],
+      "大洋洲": ["澳大利亚", "澳洲", "新西兰", "斐济", "巴布亚新几内亚", "萨摩亚", "瓦努阿图", "所罗门", "汤加"]
+    };
+
+    function getRegion(countryName) {
+      for (const [region, countries] of Object.entries(regionMap)) {
+        if (countries.some(c => countryName.includes(c))) {
+          return region;
+        }
+      }
+      return "其他区域";
+    }
+
+    let rawData = [];
+    let allMonths = [];
+    let allCountries = [];
+    let allHsCodes = [];
+
+    let chartAllInstance = null;
+    let chartSeparateInstance = null;
+
+    window.onload = function() {
+      if (typeof echarts === 'undefined' || typeof Papa === 'undefined') {
+        document.getElementById('statusMessage').innerText = '图表库加载失败，请检查您的网络连接或尝试刷新页面。';
+      } else {
+        // 页面加载完成后自动尝试读取数据
+        loadDataFromUrls();
+      }
+    };
+
+    document.getElementById('regionSelect').addEventListener('change', () => {
+      updateCountryDropdown();
+      updateDashboard();
+      renderTables();
+    });
+
+    document.getElementById('countrySelect').addEventListener('change', () => {
+      updateDashboard();
+      renderTables();
+    });
+
+    function showStatus(msg, isError = false) {
+      const el = document.getElementById('statusMessage');
+      el.innerText = msg;
+      el.style.color = isError ? '#d9534f' : '#5cb85c';
+    }
+
+    // 从配置的文件名列表中自动加载数据 (适用于 Gitee Pages)
+    function loadDataFromUrls() {
+      const fileInputStr = document.getElementById('csvFilesInput').value;
+      if (!fileInputStr.trim()) {
+        showStatus('请填写需要加载的 CSV 文件名', true);
+        return;
+      }
+      
+      const fileNames = fileInputStr.split(',').map(s => s.trim()).filter(s => s);
+      rawData = [];
+      let filesProcessed = 0;
+      let hasError = false;
+      
+      showStatus(`正在从服务器读取 ${fileNames.length} 个文件，请稍候...`);
+
+      fileNames.forEach(fileName => {
+        Papa.parse(fileName, {
+          download: true, // 开启通过 URL 下载文件的模式
+          header: true,
+          skipEmptyLines: true,
+          encoding: "GBK",
+          complete: function(results) {
+            processData(results.data);
+            filesProcessed++;
+            checkAllDone();
+          },
+          error: function(err) {
+            console.error(`无法读取文件 ${fileName}:`, err);
+            hasError = true;
+            filesProcessed++;
+            checkAllDone();
+          }
+        });
+      });
+
+      function checkAllDone() {
+        if (filesProcessed === fileNames.length) {
+          if (rawData.length === 0) {
+            if (hasError) {
+              showStatus('读取失败！请确保您填写的 CSV 文件名正确，并且这些文件已经上传到了 Gitee。', true);
+            } else {
+              showStatus('读取完成，但未提取到有效数据，请检查 CSV 格式和表头名称！', true);
+            }
+          } else {
+            let msg = `数据加载成功！共提取了 ${rawData.length} 条有效记录。`;
+            if (hasError) msg += ' (部分文件读取失败，请检查文件名)';
+            showStatus(msg, hasError);
+            buildDashboard();
+          }
+        }
+      }
+    }
+
+    function processData(data) {
+      data.forEach(row => {
+        let keys = Object.keys(row);
+        let monthKey = keys.find(k => k.includes('年月') || k.includes('日期'));
+        let hsCodeKey = keys.find(k => k.includes('商品编码') || k.includes('编码') || k.includes('代码'));
+        
+        let countryKey = keys.find(k => k.includes('贸易伙伴名称') || k.includes('国家名称'));
+        if (!countryKey) countryKey = keys.find(k => (k.includes('贸易伙伴') || k.includes('国家')) && !k.includes('编码') && !k.includes('代码'));
+        
+        let valueKey = keys.find(k => k.includes('美元') || k.includes('金额'));
+
+        if (monthKey && hsCodeKey && valueKey) {
+          let monthStr = row[monthKey];
+          let hsCodeStr = row[hsCodeKey];
+          let countryStr = countryKey ? row[countryKey] : "未知";
+          let valueStr = row[valueKey];
+
+          if (monthStr && hsCodeStr && valueStr) {
+            let cleanValueStr = String(valueStr).replace(/,/g, '').replace(/"/g, '').trim();
+            let value = parseFloat(cleanValueStr);
+            
+            let month = String(monthStr).replace(/"/g, '').trim();
+            let hsCode = String(hsCodeStr).replace(/"/g, '').trim();
+            let country = String(countryStr).replace(/"/g, '').trim();
+
+            if (!isNaN(value)) {
+              rawData.push({ month, hsCode, country, value });
+            }
+          }
+        }
+      });
+    }
+
+    function updateCountryDropdown() {
+      const region = document.getElementById('regionSelect').value;
+      const countrySelect = document.getElementById('countrySelect');
+      
+      countrySelect.innerHTML = '<option value="ALL">全部国家</option>';
+      
+      let filteredCountries = allCountries;
+      if (region !== 'ALL') {
+        filteredCountries = allCountries.filter(c => getRegion(c) === region);
+      }
+      
+      filteredCountries.forEach(c => {
+        if(c) {
+          let opt = document.createElement('option');
+          opt.value = c;
+          opt.textContent = c;
+          countrySelect.appendChild(opt);
+        }
+      });
+    }
+
+    function buildDashboard() {
+      allMonths = [...new Set(rawData.map(d => d.month))].sort();
+      allCountries = [...new Set(rawData.map(d => d.country))].sort();
+      
+      allHsCodes = [...new Set(rawData.map(d => d.hsCode))].sort();
+
+      const allRegions = [...new Set(allCountries.map(c => getRegion(c)))].sort();
+      const regionSelect = document.getElementById('regionSelect');
+      regionSelect.innerHTML = '<option value="ALL">全球总计 (所有区域)</option>';
+      allRegions.forEach(r => {
+        let opt = document.createElement('option');
+        opt.value = r; opt.textContent = r;
+        regionSelect.appendChild(opt);
+      });
+
+      updateCountryDropdown();
+
+      const monthContainer = document.getElementById('monthCheckboxes');
+      monthContainer.innerHTML = '';
+      allMonths.forEach((m, idx) => {
+        let lbl = document.createElement('label');
+        let cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = m;
+        cb.className = 'month-cb';
+        if (idx === allMonths.length - 1) {
+          cb.checked = true;
+        }
+        cb.addEventListener('change', renderTables);
+        
+        lbl.appendChild(cb);
+        lbl.appendChild(document.createTextNode(m));
+        monthContainer.appendChild(lbl);
+      });
+
+      document.getElementById('regionFilter').style.display = 'flex';
+      document.getElementById('countryFilter').style.display = 'flex';
+      document.getElementById('monthFilter').style.display = 'flex';
+      document.getElementById('dashboard').style.display = 'block';
+
+      if (!chartAllInstance) chartAllInstance = echarts.init(document.getElementById('chartAll'));
+      if (!chartSeparateInstance) chartSeparateInstance = echarts.init(document.getElementById('chartSeparate'));
+
+      updateDashboard();
+      renderTables();
+    }
+
+    function updateDashboard() {
+      const selectedRegion = document.getElementById('regionSelect').value;
+      const selectedCountry = document.getElementById('countrySelect').value;
+      
+      let filteredData = rawData;
+      
+      if (selectedRegion !== 'ALL') {
+        filteredData = filteredData.filter(d => getRegion(d.country) === selectedRegion);
+      }
+      if (selectedCountry !== 'ALL') {
+        filteredData = filteredData.filter(d => d.country === selectedCountry);
+      }
+
+      renderChartAll(filteredData);
+      renderChartSeparate(filteredData);
+    }
+
+    function calculateMoM(values) {
+      let mom = [];
+      for (let i = 0; i < values.length; i++) {
+        if (i === 0 || values[i-1] === 0) {
+          mom.push(null);
+        } else {
+          let growth = ((values[i] - values[i-1]) / values[i-1]) * 100;
+          mom.push(growth.toFixed(2));
+        }
+      }
+      return mom;
+    }
+
+    function formatNumber(num) {
+      return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function getMoMHtml(current, prev) {
+      if (prev > 0) {
+        let growth = ((current - prev) / prev) * 100;
+        let cls = growth > 0 ? 'positive' : (growth < 0 ? 'negative' : '');
+        let prefix = growth > 0 ? '+' : '';
+        return `<span class="${cls}">${prefix}${growth.toFixed(2)}%</span>`;
+      } else if (current > 0 && prev === 0) {
+        return `<span class="positive">净增长</span>`;
+      }
+      return `<span style="color:#999;">-</span>`;
+    }
+
+    function renderTables() {
+      const selectedMonthCbs = document.querySelectorAll('.month-cb:checked');
+      const selectedMonths = Array.from(selectedMonthCbs).map(cb => cb.value).sort();
+      
+      const selectedRegion = document.getElementById('regionSelect').value;
+      const selectedCountry = document.getElementById('countrySelect').value;
+      
+      const containerAll = document.getElementById('tableAllContainer');
+      const containerSep = document.getElementById('tableSeparateContainer');
+
+      if (selectedMonths.length === 0) {
+        containerAll.innerHTML = '<div class="text-center" style="padding:20px; color:#999;">请在上方至少勾选一个月份以查看数据表</div>';
+        containerSep.innerHTML = '<div class="text-center" style="padding:20px; color:#999;">请在上方至少勾选一个月份以查看数据表</div>';
+        return;
+      }
+
+      const monthIndices = selectedMonths.map(m => allMonths.indexOf(m)).sort((a, b) => a - b);
+      const count = monthIndices.length;
+      let prevMonths = [];
+      const firstIndex = monthIndices[0];
+      for (let i = 1; i <= count; i++) {
+        if (firstIndex - i >= 0) {
+          prevMonths.push(allMonths[firstIndex - i]);
+        }
+      }
+
+      let currentData = rawData.filter(d => selectedMonths.includes(d.month));
+      let prevData = rawData.filter(d => prevMonths.includes(d.month));
+
+      if (selectedRegion !== 'ALL') {
+        currentData = currentData.filter(d => getRegion(d.country) === selectedRegion);
+        prevData = prevData.filter(d => getRegion(d.country) === selectedRegion);
+      }
+      if (selectedCountry !== 'ALL') {
+        currentData = currentData.filter(d => d.country === selectedCountry);
+        prevData = prevData.filter(d => d.country === selectedCountry);
+      }
+
+      let countryStats = {};
+      let relevantCountries = [...new Set([...currentData.map(d=>d.country), ...prevData.map(d=>d.country)])];
+      
+      relevantCountries.forEach(c => {
+        countryStats[c] = { total: 0, prevTotal: 0, codes: {} };
+        allHsCodes.forEach(code => {
+          countryStats[c].codes[code] = { current: 0, prev: 0 };
+        });
+      });
+
+      currentData.forEach(d => {
+        countryStats[d.country].total += d.value;
+        if (countryStats[d.country].codes[d.hsCode]) {
+          countryStats[d.country].codes[d.hsCode].current += d.value;
+        }
+      });
+
+      prevData.forEach(d => {
+        countryStats[d.country].prevTotal += d.value;
+        if (countryStats[d.country].codes[d.hsCode]) {
+          countryStats[d.country].codes[d.hsCode].prev += d.value;
+        }
+      });
+
+      let sortedCountries = Object.keys(countryStats).map(c => {
+        return { country: c, ...countryStats[c] };
+      }).sort((a, b) => b.total - a.total);
+
+      let prevPeriodText = prevMonths.length > 0 ? `前期 (${prevMonths.join(', ')})` : "无对比前期";
+
+      // ================= 渲染维度一表格 =================
+      let tableAllHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th width="80">排名</th>
+              <th>国家/地区</th>
+              <th>选定期累计出口总额 (美元)</th>
+              <th>环比增长率<br><span style="font-weight:normal;font-size:12px;color:#777;">对比: ${prevPeriodText}</span></th>
+            </tr>
+          </thead>
+          <tbody>
+      `;
+      
+      if (sortedCountries.length === 0) {
+        tableAllHTML += `<tr><td colspan="4" class="text-center">该时段无数据</td></tr>`;
+      } else {
+        sortedCountries.forEach((item, idx) => {
+          if (item.total === 0 && item.prevTotal === 0) return;
+          tableAllHTML += `
+            <tr>
+              <td class="text-center">${idx + 1}</td>
+              <td class="text-center">${item.country}</td>
+              <td>${formatNumber(item.total)}</td>
+              <td class="text-center">${getMoMHtml(item.total, item.prevTotal)}</td>
+            </tr>
+          `;
+        });
+      }
+      tableAllHTML += `</tbody></table>`;
+      containerAll.innerHTML = tableAllHTML;
+
+      // ================= 渲染维度二表格 =================
+      let tableSepHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th rowspan="2" width="80">排名</th>
+              <th rowspan="2">国家/地区</th>
+      `;
+      
+      allHsCodes.forEach(code => {
+        tableSepHTML += `<th colspan="2">编码: ${code}</th>`;
+      });
+      tableSepHTML += `</tr><tr>`;
+      allHsCodes.forEach(code => {
+        tableSepHTML += `<th>选定期累计出口额</th><th>环比增长率</th>`;
+      });
+      tableSepHTML += `</tr></thead><tbody>`;
+
+      if (sortedCountries.length === 0) {
+        tableSepHTML += `<tr><td colspan="${2 + allHsCodes.length * 2}" class="text-center">该时段无数据</td></tr>`;
+      } else {
+        sortedCountries.forEach((item, idx) => {
+          if (item.total === 0 && item.prevTotal === 0) return;
+          tableSepHTML += `
+            <tr>
+              <td class="text-center">${idx + 1}</td>
+              <td class="text-center">${item.country}</td>
+          `;
+          allHsCodes.forEach(code => {
+            let cVal = item.codes[code].current;
+            let pVal = item.codes[code].prev;
+            tableSepHTML += `
+              <td>${formatNumber(cVal)}</td>
+              <td class="text-center">${getMoMHtml(cVal, pVal)}</td>
+            `;
+          });
+          tableSepHTML += `</tr>`;
+        });
+      }
+      tableSepHTML += `</tbody></table>`;
+      containerSep.innerHTML = tableSepHTML;
+    }
+
+    function renderChartAll(data) {
+      let monthlyValues = allMonths.map(m => {
+        return data.filter(d => d.month === m).reduce((sum, d) => sum + d.value, 0);
+      });
+      let mom = calculateMoM(monthlyValues);
+
+      let option = {
+        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+        legend: { data: ['总出口额 (美元)', '环比增长率 (%)'] },
+        grid: { left: '5%', right: '5%', bottom: '10%' },
+        xAxis: [{ type: 'category', data: allMonths, axisPointer: { type: 'shadow' } }],
+        yAxis: [
+          { type: 'value', name: '出口额 (美元)', axisLabel: { formatter: '{value}' } },
+          { type: 'value', name: '环比 (%)', axisLabel: { formatter: '{value} %' }, splitLine: { show: false } }
+        ],
+        series: [
+          { name: '总出口额 (美元)', type: 'bar', data: monthlyValues.map(v => v.toFixed(2)), itemStyle: { color: '#5470C6' } },
+          { name: '环比增长率 (%)', type: 'line', yAxisIndex: 1, data: mom, itemStyle: { color: '#EE6666' }, label: { show: true, formatter: '{c}%' } }
+        ]
+      };
+      chartAllInstance.setOption(option);
+    }
+
+    function renderChartSeparate(data) {
+      let series = [];
+      let legendData = [];
+      const colors = ['#91CC75', '#FAC858', '#73C0DE', '#3BA272', '#FC8452', '#9A60B4'];
+
+      allHsCodes.forEach((code, index) => {
+        let monthlyValues = allMonths.map(m => {
+          return data.filter(d => d.month === m && d.hsCode === code).reduce((sum, d) => sum + d.value, 0);
+        });
+        let mom = calculateMoM(monthlyValues);
+        let color = colors[index % colors.length];
+
+        legendData.push(code + ' 出口额');
+        series.push({ name: code + ' 出口额', type: 'bar', data: monthlyValues.map(v => v.toFixed(2)), itemStyle: { color: color } });
+
+        legendData.push(code + ' 环比');
+        series.push({ name: code + ' 环比', type: 'line', yAxisIndex: 1, data: mom, itemStyle: { color: color, type: 'dashed' }, symbol: 'circle', symbolSize: 8 });
+      });
+
+      let option = {
+        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+        legend: { data: legendData, top: 0 },
+        grid: { left: '5%', right: '5%', bottom: '10%', top: '15%' },
+        xAxis: [{ type: 'category', data: allMonths, axisPointer: { type: 'shadow' } }],
+        yAxis: [
+          { type: 'value', name: '出口额 (美元)', axisLabel: { formatter: '{value}' } },
+          { type: 'value', name: '环比 (%)', axisLabel: { formatter: '{value} %' }, splitLine: { show: false } }
+        ],
+        series: series
+      };
+      chartSeparateInstance.setOption(option);
+    }
+
+    function exportTableToCSV(containerId, filename) {
+      const container = document.getElementById(containerId);
+      const table = container.querySelector('table');
+      if (!table) {
+        alert('没有可导出的数据');
+        return;
+      }
+      
+      let csv = [];
+      const rows = table.querySelectorAll('tr');
+      
+      for (let i = 0; i < rows.length; i++) {
+        let row = [], cols = rows[i].querySelectorAll('td, th');
+        for (let j = 0; j < cols.length; j++) {
+          let text = cols[j].innerText.replace(/\n/g, ' ').replace(/"/g, '""');
+          row.push('"' + text + '"');
+        }
+        csv.push(row.join(','));
+      }
+      
+      const csvString = '\uFEFF' + csv.join('\n');
+      const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(blob);
+      
+      link.setAttribute("href", url);
+      link.setAttribute("download", filename);
+      link.style.visibility = 'hidden';
+      
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    window.addEventListener('resize', () => {
+      if (chartAllInstance) chartAllInstance.resize();
+      if (chartSeparateInstance) chartSeparateInstance.resize();
+    });
+  </script>
+</body>
+</html>
